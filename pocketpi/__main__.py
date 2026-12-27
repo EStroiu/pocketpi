@@ -70,6 +70,32 @@ def clone_tag():
               "'UID changeable' / 'CUID' / 'magic Gen2', not a plain blank tag.")
 
 
+def clone_gen1a():
+    """Experimental: clone using the Gen1a backdoor unlock instead of
+    normal authentication. See gen1a_unlock()'s docstring for caveats."""
+    dumps = sorted(captures.FOLDER.glob("nfc-dump-*.json"))
+    if not dumps:
+        print("No saved dumps yet. Run 'Dump NFC tag' first.")
+        return
+    latest = dumps[-1]
+    print(f"Using {latest.name} (most recent dump).")
+    captured = json.loads(latest.read_text())
+    with closing(NFCReader()) as reader:
+        print("Hold the Gen1a blank tag to the reader (Ctrl+C to cancel)...")
+        uid = None
+        while uid is None:
+            uid = reader.read_uid_raw()
+        print("Trying the Gen1a backdoor unlock (experimental, unverified on this hardware)...")
+        unlocked, written, skipped = nfc_clone.write_gen1a(reader, captured)
+    if not unlocked:
+        print("Backdoor unlock failed -- this tag probably isn't Gen1a, or the")
+        print("sequence needs an extra step for this batch. Tell Claude the result.")
+        return
+    print(f"Unlock accepted. Wrote {len(written)} blocks, skipped {len(skipped)}.")
+    if 0 in written:
+        print("Block 0 (the UID) wrote too -- dump this tag back to confirm it stuck.")
+
+
 def identify_tag():
     with closing(NFCReader()) as reader:
         print("Hold the tag to the reader (Ctrl+C to cancel)...")
@@ -152,7 +178,8 @@ ACTIONS = {
     "2": ("Read and save NFC tag", read_tag),
     "3": ("Sub-GHz signal meter", signal_meter),
     "4": ("Dump NFC tag (for cloning)", dump_tag),
-    "5": ("Clone dump onto blank/magic tag", clone_tag),
+    "5": ("Clone dump onto blank/magic (Gen2/CUID) tag", clone_tag),
+    "8": ("Clone dump onto Gen1a magic tag (experimental)", clone_gen1a),
     "6": ("Identify tag type", identify_tag),
     "7": ("Debug: single-block write test", debug_write_test),
 }

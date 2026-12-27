@@ -57,3 +57,23 @@ def write(reader, uid, captured):
         ok = key is not None and reader.write_block(block, bytes.fromhex(hex_data))
         (written if ok else skipped).append(block)
     return written, skipped
+
+
+def write_gen1a(reader, captured):
+    """Write a dump onto a Gen1a magic tag via the backdoor unlock.
+
+    Returns (unlocked, written, skipped). If unlocked is False the tag
+    likely isn't a Gen1a magic tag (or needed a fuller unlock sequence
+    this experimental version doesn't send yet) -- nothing was written.
+    """
+    if not reader.gen1a_unlock():
+        return False, [], list(range(64))
+    written, skipped = [], []
+    for block_str, hex_data in sorted(captured["blocks"].items(), key=lambda kv: int(kv[0])):
+        block = int(block_str)
+        if hex_data is None:
+            skipped.append(block)
+            continue
+        ok = reader.write_block(block, bytes.fromhex(hex_data))
+        (written if ok else skipped).append(block)
+    return True, written, skipped

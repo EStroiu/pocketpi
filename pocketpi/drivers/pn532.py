@@ -69,5 +69,31 @@ class NFCReader:
     def write_ultralight_page(self, page, data):
         return self._call(self.chip.ntag2xx_write_block, page, data)
 
+    def gen1a_unlock(self):
+        """Attempt the Gen1a magic-card backdoor: a non-standard 7-bit
+        0x40 command followed by a normal 0x43 command. If the card
+        accepts it, every block -- including block 0 -- can be written
+        with no authentication for the rest of this session.
+
+        This is the sequence used by libnfc's nfc-mfclassic and widely
+        reproduced for the PN532, but it is NOT verified against this
+        hardware. A True return means the chip accepted sending it, not
+        a guarantee the card is unlocked -- confirm with a real write.
+        Some Gen1a batches need an extra HALT/CRC-disable step before
+        this; if it reports success here but writes still fail, that's
+        the next thing to add.
+        """
+        bitframing = [0x63, 0x3D]
+        try:
+            self._call(self.chip.call_function, 0x08, params=bitframing + [0x07], response_length=0)
+            step1 = self._call(self.chip.call_function, 0x42, params=[0x40], response_length=1)
+            self._call(self.chip.call_function, 0x08, params=bitframing + [0x00], response_length=0)
+            if step1 is None:
+                return False
+            step2 = self._call(self.chip.call_function, 0x42, params=[0x43], response_length=1)
+            return step2 is not None
+        except Exception:
+            return False
+
     def close(self):
         self.i2c.deinit()
