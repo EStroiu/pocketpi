@@ -1,8 +1,9 @@
 """Run with: python -m pocketpi"""
+import json
 import time
 from contextlib import closing
 
-from . import captures
+from . import captures, nfc_clone
 from .drivers.cc1101 import CC1101
 from .drivers.pn532 import NFCReader
 
@@ -32,6 +33,102 @@ def read_tag():
     print(f"Saved to {captures.save('nfc', {'uid': uid})}")
 
 
+def dump_tag():
+    with closing(NFCReader()) as reader:
+        print("Hold the SOURCE tag to the reader (Ctrl+C to cancel)...")
+        uid = None
+        while uid is None:
+            uid = reader.read_uid_raw()
+        print(f"UID: {':'.join(f'{b:02X}' for b in uid)}")
+        print("Reading sectors with common default keys...")
+        data = nfc_clone.dump(reader, uid)
+    missing = sum(1 for v in data["blocks"].values() if v is None)
+    print(f"Read {64 - missing}/64 blocks.")
+    if missing > 4:
+        print("Several sectors needed a non-default key -- this tag likely "
+              "can't be cloned with default keys alone.")
+    print(f"Saved to {captures.save('nfc-dump', data)}")
+
+
+def clone_tag():
+    dumps = sorted(captures.FOLDER.glob("nfc-dump-*.json"))
+    if not dumps:
+        print("No saved dumps yet. Run 'Dump NFC tag' first.")
+        return
+    latest = dumps[-1]
+    print(f"Using {latest.name} (most recent dump).")
+    captured = json.loads(latest.read_text())
+    with closing(NFCReader()) as reader:
+        print("Hold the BLANK/magic tag to the reader (Ctrl+C to cancel)...")
+        uid = None
+        while uid is None:
+            uid = reader.read_uid_raw()
+        written, skipped = nfc_clone.write(reader, uid, captured)
+    print(f"Wrote {len(written)} blocks, skipped {len(skipped)}.")
+    if 0 in skipped:
+        print("Block 0 (the UID) didn't write -- that needs a tag sold as "
+              "'UID changeable' / 'CUID' / 'magic Gen2', not a plain blank tag.")
+
+
+def identify_tag():
+    with closing(NFCReader()) as reader:
+        print("Hold the tag to the reader (Ctrl+C to cancel)...")
+        uid = None
+        while uid is None:
+            uid = reader.read_uid_raw()
+        print(f"UID: {':'.join(f'{b:02X}' for b in uid)}  ({len(uid)}-byte UID)")
+        if any(reader.authenticate(uid, 3, k) for k in nfc_clone.DEFAULT_KEYS):
+            print("Type: Mifare Classic, sector 0 opens with a default key.")
+            print("-> use 'Dump NFC tag' and 'Clone dump'.")
+            return
+        try:
+            page4 = reader.read_ultralight_page(4)
+        except Exception:
+            page4 = None
+        if page4 is not None:
+            print("Type: Mifare Ultralight / NTAG -- no key needed to read.")
+            print(f"Page 4: {page4.hex().upper()}")
+            print("-> needs an Ultralight-style dump/clone (ask Claude to add it).")
+        else:
+            print("Type: unclear. Not a default-key Classic tag, and page 4 didn't")
+            print("read as Ultralight either -- it may use custom keys on every")
+            print("sector, which default-key cloning can't handle.")
+
+
+def debug_write_test():
+    """Write a known pattern to block 4 only -- never touches block 0 --
+    to check whether writes work at all on this tag, with no shortcuts
+    or swallowed exceptions."""
+    test_pattern = bytes(range(16))
+    with closing(NFCReader()) as reader:
+        print("Hold the tag to the reader (Ctrl+C to cancel)...")
+        uid = None
+        while uid is None:
+            uid = reader.read_uid_raw()
+        print(f"UID: {':'.join(f'{b:02X}' for b in uid)}")
+        for key in nfc_clone.DEFAULT_KEYS:
+            try:
+                authed = reader.authenticate(uid, 7, key)
+            except Exception as error:
+                print(f"  authenticate with {key.hex().upper()}: EXCEPTION {error}")
+                continue
+            print(f"  authenticate with {key.hex().upper()}: {authed}")
+            if not authed:
+                continue
+            before = reader.read_block(4)
+            print(f"  block 4 before: {before.hex().upper() if before else None}")
+            try:
+                result = reader.write_block(4, test_pattern)
+            except Exception as error:
+                print(f"  write_block(4, ...) raised: {error}")
+                return
+            print(f"  write_block(4, ...) returned: {result}")
+            after = reader.read_block(4)
+            print(f"  block 4 after:  {after.hex().upper() if after else None}")
+            return
+        print("No default key authenticated block 4's sector.")
+
+
 def signal_meter():
     mhz = float(input("Frequency in MHz [433.92]: ") or 433.92)
     with closing(CC1101()) as radio:
@@ -54,6 +151,10 @@ ACTIONS = {
     "1": ("Hardware check", hardware_check),
     "2": ("Read and save NFC tag", read_tag),
     "3": ("Sub-GHz signal meter", signal_meter),
+    "4": ("Dump NFC tag (for cloning)", dump_tag),
+    "5": ("Clone dump onto blank/magic tag", clone_tag),
+    "6": ("Identify tag type", identify_tag),
+    "7": ("Debug: single-block write test", debug_write_test),
 }
 
 
